@@ -1,20 +1,30 @@
 
-#pragma once
+#ifndef WBUS_H
+#define WBUS_H
 
 #include <Arduino.h>
 
-// Initialize W-Bus UART
-void wbusInit(HardwareSerial& serial, int rxPin, int txPin);
-
-// Process incoming W-Bus data
+void wbusInit(HardwareSerial &serial, int rxPin, int txPin);
 void wbusProcess();
 
-// Check whether a valid W-Bus packet has been received
+bool wbusStart(uint8_t minutes = 30);
+bool wbusStop();
+bool wbusRequestStatus();
+bool wbusKeepAlive();
+
 bool wbusHasReceivedPacket();
-
-// Get last received packet
 String wbusGetLastPacket();
+const uint8_t *wbusGetLastPacketData();
+uint16_t wbusGetLastPacketLength();
+bool wbusIsLastPacketValid();
 
-// Get diagnostic information
+const uint8_t *wbusGetLastValidPacketData();
+uint16_t wbusGetLastValidPacketLength();
+
 String wbusGetStatus();
+
 void wbusTestTransmit();
+void wbusPrintTrackedPackets();
+void wbusPrintHistory();
+
+#endif

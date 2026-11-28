@@ -1,6 +1,7 @@
+
 #include "sms.h"
 #include "secrets.h"
-#include "heater.h"
+#include "wbus.h"
 
 #include <Arduino.h>
 
@@ -8,11 +9,8 @@
 // SHARED MODEM INTERFACE
 // =====================================================
 
-// SerialAT is defined in main.cpp
 extern HardwareSerial SerialAT;
-
-// sendATCommand is defined in main.cpp
-String sendATCommand(const String& command, unsigned long timeout);
+extern String sendATCommand(const String &command, unsigned long timeout);
 
 // =====================================================
 // SMS SENDING
@@ -23,9 +21,7 @@ static bool sendSMS(String number, String message)
     Serial.println("Sending SMS to: " + number);
 
     while (SerialAT.available())
-    {
         SerialAT.read();
-    }
 
     SerialAT.print("AT+CMGS=\"");
     SerialAT.print(number);
@@ -34,7 +30,6 @@ static bool sendSMS(String number, String message)
     String response = "";
     unsigned long start = millis();
 
-    // Wait for SMS prompt
     while (millis() - start < 5000)
     {
         while (SerialAT.available())
@@ -45,7 +40,7 @@ static bool sendSMS(String number, String message)
             if (c == '>')
             {
                 SerialAT.print(message);
-                SerialAT.write(26); // Ctrl+Z
+                SerialAT.write(26);
 
                 String result = sendATCommand("", 15000);
 
@@ -75,12 +70,44 @@ static bool isAuthorizedNumber(String number)
     for (int i = 0; i < AUTHORIZED_NUMBER_COUNT; i++)
     {
         if (number == AUTHORIZED_NUMBERS[i])
-        {
             return true;
-        }
     }
 
     return false;
+}
+
+// =====================================================
+// STATUS REQUEST
+// =====================================================
+
+static String requestHeaterStatus()
+{
+    Serial.println("[SMS] Requesting heater status");
+
+    wbusRequestStatus();
+
+    unsigned long start = millis();
+
+    // Allow time for the heater response
+    while (millis() - start < 2500)
+    {
+        wbusProcess();
+        delay(10);
+    }
+
+    String status = wbusGetStatus();
+
+    if (wbusHasReceivedPacket())
+    {
+        status += "\nLast W-Bus packet:\n";
+        status += wbusGetLastPacket();
+    }
+    else
+    {
+        status += "\nNo W-Bus packet received.";
+    }
+
+    return status;
 }
 
 // =====================================================
@@ -96,9 +123,10 @@ static void processSMS(String sender, String message)
     Serial.println();
     Serial.println("SMS received");
     Serial.println("Sender: " + sender);
+    Serial.println("Message: " + message);
 
     // -------------------------------------------------
-    // AUTHORIZATION FIRST
+    // AUTHORIZATION
     // -------------------------------------------------
 
     if (!isAuthorizedNumber(sender))
@@ -110,62 +138,86 @@ static void processSMS(String sender, String message)
     Serial.println("Authorized sender.");
 
     // -------------------------------------------------
-    // STRICT COMMAND MATCHING
+    // START
     // -------------------------------------------------
 
-    if (message == "START 30")
+    if (message == "START")
     {
-        startHeater(30);
+        wbusStart(30);
 
-        sendSMS(
-            sender,
-            "START 30 received. Heater control is disabled."
-        );
+        sendSMS(sender, "Webasto START command sent. 30 minutes.");
 
         return;
     }
 
-    if (message == "START 60")
+    if (message.startsWith("START "))
     {
-        startHeater(60);
+        String value = message.substring(6);
+        value.trim();
+
+        int minutes = value.toInt();
+
+        if (minutes < 1 || minutes > 255)
+        {
+            sendSMS(
+                sender,
+                "Invalid time.\nUse START 1-255.");
+
+            return;
+        }
+
+        wbusStart((uint8_t)minutes);
 
         sendSMS(
             sender,
-            "START 60 received. Heater control is disabled."
-        );
+            "Webasto START command sent. " +
+                String(minutes) +
+                " minutes.");
 
         return;
     }
+
+    // -------------------------------------------------
+    // STOP
+    // -------------------------------------------------
 
     if (message == "STOP")
     {
-        stopHeater();
+        wbusStop();
 
-        sendSMS(
-            sender,
-            "STOP received. Heater control is disabled."
-        );
+        sendSMS(sender, "Webasto STOP command sent.");
 
         return;
     }
+
+    // -------------------------------------------------
+    // STATUS
+    // -------------------------------------------------
 
     if (message == "STATUS")
     {
-        sendSMS(sender, getStatus());
+        String status = requestHeaterStatus();
+
+        sendSMS(sender, status);
+
         return;
     }
+
+    // -------------------------------------------------
+    // HELP
+    // -------------------------------------------------
 
     if (message == "HELP")
     {
         sendSMS(
             sender,
-            "Commands:\n"
-            "START 30\n"
-            "START 60\n"
-            "STOP\n"
-            "STATUS\n"
-            "Heater control is currently disabled."
-        );
+            "Webasto commands:\n"
+            "START - 30 min\n"
+            "START 60 - 60 min\n"
+            "START X - X min\n"
+            "STOP - stop heater\n"
+            "STATUS - heater status\n"
+            "HELP - commands");
 
         return;
     }
@@ -174,10 +226,7 @@ static void processSMS(String sender, String message)
     // INVALID COMMAND
     // -------------------------------------------------
 
-    sendSMS(
-        sender,
-        "Invalid command.\nSend HELP."
-    );
+    sendSMS(sender, "Invalid command.\nSend HELP.");
 
     Serial.println("Invalid command.");
 }
@@ -190,11 +239,10 @@ void smsInit()
 {
     Serial.println("Initializing SMS...");
 
-    // SMS text mode
     Serial.println(sendATCommand("AT+CMGF=1", 3000));
 
-    // Notify on new SMS
-    Serial.println(sendATCommand("AT+CNMI=2,1,0,0,0", 3000));
+    Serial.println(
+        sendATCommand("AT+CNMI=2,1,0,0,0", 3000));
 
     Serial.println("SMS module initialized.");
 }
@@ -207,8 +255,10 @@ void smsCheck()
 {
     String response = sendATCommand(
         "AT+CMGL=\"REC UNREAD\"",
-        5000
-    );
+        5000);
+
+    if (response.length() == 0)
+        return;
 
     Serial.println("SMS list:");
     Serial.println(response);
@@ -220,21 +270,20 @@ void smsCheck()
         int headerStart = response.indexOf("+CMGL:", position);
 
         if (headerStart < 0)
-        {
             break;
-        }
 
         int headerEnd = response.indexOf('\n', headerStart);
 
         if (headerEnd < 0)
-        {
             break;
-        }
 
         String header = response.substring(headerStart, headerEnd);
         header.trim();
 
-        // Extract SMS index
+        // -------------------------------------------------
+        // SMS INDEX
+        // -------------------------------------------------
+
         int colon = header.indexOf(':');
         int comma = header.indexOf(',', colon);
 
@@ -246,7 +295,10 @@ void smsCheck()
 
         int smsIndex = header.substring(colon + 1, comma).toInt();
 
-        // Extract sender number from quoted fields
+        // -------------------------------------------------
+        // SENDER
+        // -------------------------------------------------
+
         int firstQuote = header.indexOf('"');
         int secondQuote = header.indexOf('"', firstQuote + 1);
         int thirdQuote = header.indexOf('"', secondQuote + 1);
@@ -263,10 +315,12 @@ void smsCheck()
 
         String sender = header.substring(
             thirdQuote + 1,
-            fourthQuote
-        );
+            fourthQuote);
 
-        // SMS body is the next line
+        // -------------------------------------------------
+        // BODY
+        // -------------------------------------------------
+
         int bodyStart = headerEnd + 1;
 
         while (bodyStart < response.length() &&
@@ -279,9 +333,7 @@ void smsCheck()
         int bodyEnd = response.indexOf('\n', bodyStart);
 
         if (bodyEnd < 0)
-        {
             bodyEnd = response.length();
-        }
 
         String message = response.substring(bodyStart, bodyEnd);
         message.trim();
@@ -290,13 +342,19 @@ void smsCheck()
         Serial.println("Sender: " + sender);
         Serial.println("Body: " + message);
 
+        // -------------------------------------------------
+        // PROCESS
+        // -------------------------------------------------
+
         processSMS(sender, message);
 
-        // Delete processed SMS
+        // -------------------------------------------------
+        // DELETE PROCESSED SMS
+        // -------------------------------------------------
+
         sendATCommand(
             "AT+CMGD=" + String(smsIndex),
-            3000
-        );
+            3000);
 
         position = bodyEnd + 1;
     }

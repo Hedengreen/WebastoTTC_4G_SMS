@@ -1,4 +1,3 @@
-
 #define TINY_GSM_MODEM_SIM7600
 
 #include <Arduino.h>
@@ -30,6 +29,12 @@ TinyGsm modem(SerialAT);
 #define WBUS_TX_PIN 22
 
 HardwareSerial SerialWBus(2);
+
+// =====================================================
+// SERIAL COMMAND BUFFER
+// =====================================================
+
+static String serialCommand = "";
 
 // =====================================================
 // MODEM POWER SEQUENCE
@@ -84,7 +89,7 @@ String readModemResponse(unsigned long timeout = 3000)
     return response;
 }
 
-String sendATCommand(const String& command, unsigned long timeout = 3000)
+String sendATCommand(const String &command, unsigned long timeout = 3000)
 {
     while (SerialAT.available())
     {
@@ -94,6 +99,62 @@ String sendATCommand(const String& command, unsigned long timeout = 3000)
     SerialAT.println(command);
 
     return readModemResponse(timeout);
+}
+
+// =====================================================
+// SERIAL COMMAND HANDLER
+// =====================================================
+
+void processSerialCommands()
+{
+    while (Serial.available())
+    {
+        char c = Serial.read();
+
+        if (c == '\r' || c == '\n')
+        {
+            serialCommand.trim();
+            serialCommand.toUpperCase();
+
+            if (serialCommand.length() > 0)
+            {
+                Serial.println();
+
+                if (serialCommand == "H")
+                {
+                    wbusPrintHistory();
+                }
+                else if (serialCommand == "T")
+                {
+                    wbusPrintTrackedPackets();
+                }
+                else if (serialCommand == "S")
+                {
+                    Serial.println(wbusGetStatus());
+                }
+                else
+                {
+                    Serial.println("Unknown command.");
+                    Serial.println("Commands:");
+                    Serial.println("H = Packet history");
+                    Serial.println("T = Tracked packets");
+                    Serial.println("S = W-Bus status");
+                }
+
+                serialCommand = "";
+
+                Serial.println();
+                Serial.println("Ready for command.");
+            }
+        }
+        else
+        {
+            if (serialCommand.length() < 32)
+            {
+                serialCommand += c;
+            }
+        }
+    }
 }
 
 // =====================================================
@@ -118,8 +179,7 @@ void setup()
         115200,
         SERIAL_8N1,
         MODEM_RX_PIN,
-        MODEM_TX_PIN
-    );
+        MODEM_TX_PIN);
 
     // -------------------------------------------------
     // POWER UP MODEM
@@ -164,9 +224,16 @@ void setup()
 
     smsInit();
 
+    // -------------------------------------------------
+    // W-BUS INITIALIZATION
+    // -------------------------------------------------
+
     Serial.println("Wbus initialization...");
+
     wbusInit(SerialWBus, WBUS_RX_PIN, WBUS_TX_PIN);
+
     wbusTestTransmit();
+
     Serial.println("Wbus initialized.");
 
     // -------------------------------------------------
@@ -176,7 +243,13 @@ void setup()
     Serial.println();
     Serial.println("SMS controller ready.");
     Serial.println("Heater control disabled.");
-    Serial.println("W-Bus inactive.");
+    Serial.println("W-Bus passive monitoring.");
+
+    Serial.println();
+    Serial.println("Serial commands:");
+    Serial.println("H = Packet history");
+    Serial.println("T = Tracked packets");
+    Serial.println("S = W-Bus status");
 }
 
 // =====================================================
@@ -187,6 +260,7 @@ void loop()
 {
     smsCheck();
     wbusProcess();
-    wbusTestTransmit();
+    processSerialCommands();
+
     delay(10);
 }

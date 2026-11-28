@@ -1,9 +1,10 @@
-#pragma once
+
+#ifndef SMS_H
+#define SMS_H
 
 #include <Arduino.h>
 
-// Initialize SMS functionality
 void smsInit();
-
-// Check and process incoming SMS messages
 void smsCheck();
+
+#endif
