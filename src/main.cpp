@@ -26,8 +26,8 @@
 HardwareSerial SerialAT(1);
 TinyGsm modem(SerialAT);
 
-#define WBUS_RX_PIN 16
-#define WBUS_TX_PIN 17
+#define WBUS_RX_PIN 21
+#define WBUS_TX_PIN 22
 
 HardwareSerial SerialWBus(2);
 
@@ -166,6 +166,7 @@ void setup()
 
     Serial.println("Wbus initialization...");
     wbusInit(SerialWBus, WBUS_RX_PIN, WBUS_TX_PIN);
+    wbusTestTransmit();
     Serial.println("Wbus initialized.");
 
     // -------------------------------------------------
@@ -186,5 +187,6 @@ void loop()
 {
     smsCheck();
     wbusProcess();
-    delay(5000);
+    wbusTestTransmit();
+    delay(10);
 }

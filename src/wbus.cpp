@@ -1,4 +1,3 @@
-
 #include "wbus.h"
 
 // =====================================================
@@ -6,10 +5,7 @@
 // =====================================================
 
 #define WBUS_BAUDRATE 2400
-
-// Typical W-Bus addresses
-#define WBUS_TX_HEADER 0xF4
-#define WBUS_RX_HEADER 0x4F
+#define WBUS_PACKET_TIMEOUT 30
 
 // =====================================================
 // INTERNAL STATE
@@ -20,10 +16,10 @@ static HardwareSerial* wbusSerial = nullptr;
 static uint8_t rxBuffer[260];
 static uint16_t rxIndex = 0;
 
+static unsigned long lastByteTime = 0;
+
 static bool packetReceived = false;
 static String lastPacket = "";
-
-static uint8_t expectedLength = 0;
 
 // =====================================================
 // INITIALIZATION
@@ -41,36 +37,52 @@ void wbusInit(HardwareSerial& serial, int rxPin, int txPin)
     );
 
     rxIndex = 0;
+    lastByteTime = 0;
     packetReceived = false;
     lastPacket = "";
 
     Serial.println("W-Bus UART initialized.");
     Serial.println("Baudrate: 2400");
     Serial.println("Format: 8E1");
-    Serial.println("TX disabled - receive/parser only.");
+    Serial.println("Passive raw receiver enabled.");
 }
 
 // =====================================================
-// PACKET CHECKSUM
+// PACKET OUTPUT
 // =====================================================
 
-static bool validateChecksum()
+static void printPacket()
 {
-    if (rxIndex < 4)
-        return false;
+    if (rxIndex == 0)
+        return;
 
-    uint8_t checksum = 0;
+    Serial.print("W-Bus frame candidate: ");
 
-    for (uint16_t i = 0; i < rxIndex - 1; i++)
+    String hexString = "";
+
+    for (uint16_t i = 0; i < rxIndex; i++)
     {
-        checksum ^= rxBuffer[i];
+        if (rxBuffer[i] < 16)
+            hexString += "0";
+
+        hexString += String(rxBuffer[i], HEX);
+
+        if (i < rxIndex - 1)
+            hexString += " ";
     }
 
-    return checksum == rxBuffer[rxIndex - 1];
+    hexString.toUpperCase();
+
+    Serial.println(hexString);
+
+    lastPacket = hexString;
+    packetReceived = true;
+
+    rxIndex = 0;
 }
 
 // =====================================================
-// PACKET PROCESSING
+// RECEIVE PROCESSING
 // =====================================================
 
 void wbusProcess()
@@ -80,78 +92,26 @@ void wbusProcess()
 
     while (wbusSerial->available())
     {
-        uint8_t incoming = wbusSerial->read();
+        uint8_t b = wbusSerial->read();
 
-        // Look for a recognized header
-        if (rxIndex == 0)
+        if (rxIndex < sizeof(rxBuffer))
         {
-            if (incoming == WBUS_RX_HEADER ||
-                incoming == WBUS_TX_HEADER)
-            {
-                rxBuffer[rxIndex++] = incoming;
-            }
-
-            continue;
+            rxBuffer[rxIndex++] = b;
         }
-
-        // Prevent buffer overflow
-        if (rxIndex >= sizeof(rxBuffer))
+        else
         {
+            Serial.println("W-Bus RX buffer overflow.");
             rxIndex = 0;
-            expectedLength = 0;
-            continue;
         }
 
-        rxBuffer[rxIndex++] = incoming;
+        lastByteTime = millis();
+    }
 
-        // Second byte is packet length
-        if (rxIndex == 2)
-        {
-            expectedLength = incoming;
-
-            if (expectedLength < 2 ||
-                expectedLength > 255)
-            {
-                rxIndex = 0;
-                expectedLength = 0;
-                continue;
-            }
-        }
-
-        // Total packet length = header + length byte + length field
-        if (rxIndex >= 2 &&
-            expectedLength > 0 &&
-            rxIndex == expectedLength + 2)
-        {
-            if (validateChecksum())
-            {
-                packetReceived = true;
-
-                lastPacket = "";
-
-                for (uint16_t i = 0; i < rxIndex; i++)
-                {
-                    char buffer[5];
-
-                    sprintf(buffer, "%02X", rxBuffer[i]);
-
-                    if (i > 0)
-                        lastPacket += " ";
-
-                    lastPacket += buffer;
-                }
-
-                Serial.print("W-Bus RX: ");
-                Serial.println(lastPacket);
-            }
-            else
-            {
-                Serial.println("W-Bus: Invalid checksum.");
-            }
-
-            rxIndex = 0;
-            expectedLength = 0;
-        }
+    // Print candidate after an inter-byte timeout
+    if (rxIndex > 0 &&
+        millis() - lastByteTime >= WBUS_PACKET_TIMEOUT)
+    {
+        printPacket();
     }
 }
 
@@ -172,7 +132,36 @@ String wbusGetLastPacket()
 String wbusGetStatus()
 {
     if (packetReceived)
-        return "Valid W-Bus packet received: " + lastPacket;
+        return "Received frame candidate: " + lastPacket;
 
-    return "No valid W-Bus packet received.";
+    return "No frame received.";
+}
+
+
+void wbusTestTransmit()
+{
+    if (wbusSerial == nullptr) return;
+
+    static unsigned long lastTest = 0;
+    static unsigned long counter = 0;
+
+    if (millis() - lastTest >= 1000)
+    {
+        lastTest = millis();
+        counter++;
+
+        uint8_t pattern[64];
+
+        for (int i = 0; i < sizeof(pattern); i++)
+        {
+            pattern[i] = 0x55;
+        }
+
+        Serial.print("[WBUS TX #");
+        Serial.print(counter);
+        Serial.println("] Sending 64 bytes of 0x55");
+
+        wbusSerial->write(pattern, sizeof(pattern));
+        wbusSerial->flush();
+    }
 }

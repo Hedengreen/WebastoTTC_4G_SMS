@@ -17,3 +17,4 @@ String wbusGetLastPacket();
 
 // Get diagnostic information
 String wbusGetStatus();
+void wbusTestTransmit();

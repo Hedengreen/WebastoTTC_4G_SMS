@@ -25,12 +25,11 @@
 #define WBUS_ADDR_CONTROLLER 0xF
 #define WBUS_ADDR_HEATER     0x4
 
-// UART pins - preliminary
 #define WBUS_TX_PIN 22
-#define WBUS_RX_PIN 23
+#define WBUS_RX_PIN 21
 
-// No external enable pin for now
 #define WBUS_EN_PIN -1
 
-// Disable automatic break until hardware is verified
 #define WBUS_SEND_BREAK 0
+
+#define WEBasto_CONTROL_ENABLED 0
