@@ -1,3 +1,4 @@
+
 #define TINY_GSM_MODEM_SIM7600
 
 #include <Arduino.h>
@@ -29,6 +30,19 @@ TinyGsm modem(SerialAT);
 #define WBUS_TX_PIN 22
 
 HardwareSerial SerialWBus(2);
+
+// =====================================================
+// SETTINGS
+// =====================================================
+
+#define MODEM_START_ATTEMPTS 3
+#define MODEM_NETWORK_ATTEMPTS 3
+
+static bool modemReady = false;
+static bool networkReady = false;
+
+static unsigned long lastModemRecoveryAttempt = 0;
+static const unsigned long MODEM_RECOVERY_INTERVAL = 60000UL;
 
 // =====================================================
 // SERIAL COMMAND BUFFER
@@ -68,6 +82,28 @@ void modemPowerOn()
 }
 
 // =====================================================
+// MODEM RESET
+// =====================================================
+
+void modemHardwareReset()
+{
+    Serial.println("[MODEM] Hardware reset");
+
+    pinMode(MODEM_RESET_PIN, OUTPUT);
+
+    digitalWrite(MODEM_RESET_PIN, MODEM_RESET_LEVEL);
+    delay(100);
+
+    digitalWrite(MODEM_RESET_PIN, !MODEM_RESET_LEVEL);
+    delay(3000);
+
+    while (SerialAT.available())
+    {
+        SerialAT.read();
+    }
+}
+
+// =====================================================
 // AT COMMAND HELPERS
 // =====================================================
 
@@ -99,6 +135,104 @@ String sendATCommand(const String &command, unsigned long timeout = 3000)
     SerialAT.println(command);
 
     return readModemResponse(timeout);
+}
+
+// =====================================================
+// MODEM INITIALIZATION
+// =====================================================
+
+bool initializeModem()
+{
+    Serial.println("[MODEM] Initializing modem...");
+
+    if (!modem.init())
+    {
+        Serial.println("[MODEM] modem.init() failed");
+        return false;
+    }
+
+    if (!modem.testAT(1000))
+    {
+        Serial.println("[MODEM] AT communication failed");
+        return false;
+    }
+
+    String info = modem.getModemInfo();
+
+    if (info.length() == 0)
+    {
+        Serial.println("[MODEM] Could not read modem information");
+        return false;
+    }
+
+    Serial.println("[MODEM] Initialized successfully");
+    Serial.println(info);
+
+    return true;
+}
+
+// =====================================================
+// MODEM START WITH RETRIES
+// =====================================================
+
+bool modemStartWithRetries()
+{
+    for (int attempt = 1; attempt <= MODEM_START_ATTEMPTS; attempt++)
+    {
+        Serial.println();
+        Serial.printf("[MODEM] Start attempt %d/%d\n",
+                      attempt,
+                      MODEM_START_ATTEMPTS);
+
+        if (attempt == 1)
+        {
+            modemPowerOn();
+            delay(4000);
+        }
+        else
+        {
+            modemHardwareReset();
+        }
+
+        if (initializeModem())
+        {
+            return true;
+        }
+
+        Serial.println("[MODEM] Attempt failed");
+
+        delay(2000);
+    }
+
+    Serial.println("[MODEM] All start attempts failed");
+
+    return false;
+}
+
+// =====================================================
+// NETWORK REGISTRATION
+// =====================================================
+
+bool registerNetworkWithRetries()
+{
+    for (int attempt = 1; attempt <= MODEM_NETWORK_ATTEMPTS; attempt++)
+    {
+        Serial.printf("[MODEM] Network attempt %d/%d\n",
+                      attempt,
+                      MODEM_NETWORK_ATTEMPTS);
+
+        if (modem.waitForNetwork(60000L))
+        {
+            Serial.println("[MODEM] Network registered");
+            return true;
+        }
+
+        Serial.println("[MODEM] Network registration failed");
+
+        delay(5000);
+    }
+
+    return false;
 }
 
 // =====================================================
@@ -182,52 +316,40 @@ void setup()
         MODEM_TX_PIN);
 
     // -------------------------------------------------
-    // POWER UP MODEM
+    // MODEM START
     // -------------------------------------------------
 
-    modemPowerOn();
-    delay(3000);
-
-    // -------------------------------------------------
-    // MODEM INITIALIZATION
-    // -------------------------------------------------
-
-    Serial.println("Initializing modem...");
-
-    if (!modem.init())
-    {
-        Serial.println("Modem initialization failed!");
-        return;
-    }
-
-    Serial.println("Modem initialized.");
-    Serial.println(modem.getModemInfo());
+    modemReady = modemStartWithRetries();
 
     // -------------------------------------------------
     // NETWORK
     // -------------------------------------------------
 
-    Serial.println("Waiting for network...");
-
-    if (modem.waitForNetwork(60000L))
+    if (modemReady)
     {
-        Serial.println("Network registered.");
+        Serial.println("[MODEM] Waiting for network...");
+
+        networkReady = registerNetworkWithRetries();
+
+        if (networkReady)
+        {
+            smsInit();
+        }
+        else
+        {
+            Serial.println("[MODEM] Network unavailable");
+        }
     }
     else
     {
-        Serial.println("Network registration failed.");
+        Serial.println("[MODEM] Startup failed");
     }
-
-    // -------------------------------------------------
-    // SMS INITIALIZATION
-    // -------------------------------------------------
-
-    smsInit();
 
     // -------------------------------------------------
     // W-BUS INITIALIZATION
     // -------------------------------------------------
 
+    Serial.println();
     Serial.println("Wbus initialization...");
 
     wbusInit(SerialWBus, WBUS_RX_PIN, WBUS_TX_PIN);
@@ -241,7 +363,17 @@ void setup()
     // -------------------------------------------------
 
     Serial.println();
-    Serial.println("SMS controller ready.");
+    Serial.println("System startup complete.");
+
+    if (modemReady && networkReady)
+    {
+        Serial.println("SMS controller ready.");
+    }
+    else
+    {
+        Serial.println("SMS unavailable - modem recovery enabled.");
+    }
+
     Serial.println("Heater control disabled.");
     Serial.println("W-Bus passive monitoring.");
 
@@ -258,9 +390,54 @@ void setup()
 
 void loop()
 {
-    smsCheck();
+    // -------------------------------------------------
+    // SMS
+    // -------------------------------------------------
+
+    if (modemReady && networkReady)
+    {
+        smsCheck();
+    }
+
+    // -------------------------------------------------
+    // W-BUS
+    // -------------------------------------------------
+
     wbusProcess();
+
+    // -------------------------------------------------
+    // SERIAL
+    // -------------------------------------------------
+
     processSerialCommands();
+
+    // -------------------------------------------------
+    // MODEM RECOVERY
+    // -------------------------------------------------
+
+    if (!modemReady || !networkReady)
+    {
+        if (millis() - lastModemRecoveryAttempt >= MODEM_RECOVERY_INTERVAL)
+        {
+            lastModemRecoveryAttempt = millis();
+
+            Serial.println();
+            Serial.println("[MODEM] Recovery attempt");
+
+            modemReady = modemStartWithRetries();
+
+            if (modemReady)
+            {
+                networkReady = registerNetworkWithRetries();
+
+                if (networkReady)
+                {
+                    smsInit();
+                    Serial.println("[MODEM] Recovery successful");
+                }
+            }
+        }
+    }
 
     delay(10);
 }
