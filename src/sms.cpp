@@ -143,10 +143,10 @@ static void processSMS(String sender, String message)
 
     if (message == "START")
     {
-        wbusStart(30);
-
-        sendSMS(sender, "Webasto START command sent. 30 minutes.");
-
+        bool ok = wbusStart(30);
+        sendSMS(sender, ok
+            ? "Webasto accepted START. Runtime: 30 minutes."
+            : "START failed: no valid response from Webasto. Check W-Bus and heater state.");
         return;
     }
 
@@ -166,13 +166,10 @@ static void processSMS(String sender, String message)
             return;
         }
 
-        wbusStart((uint8_t)minutes);
-
-        sendSMS(
-            sender,
-            "Webasto START command sent. " +
-                String(minutes) +
-                " minutes.");
+        bool ok = wbusStart((uint8_t)minutes);
+        sendSMS(sender, ok
+            ? "Webasto accepted START. Runtime: " + String(minutes) + " minutes."
+            : "START failed: no valid response from Webasto. Check W-Bus and heater state.");
 
         return;
     }
@@ -183,9 +180,10 @@ static void processSMS(String sender, String message)
 
     if (message == "STOP")
     {
-        wbusStop();
-
-        sendSMS(sender, "Webasto STOP command sent.");
+        bool ok = wbusStop();
+        sendSMS(sender, ok
+            ? "Webasto acknowledged STOP."
+            : "STOP sent, but no valid response from Webasto.");
 
         return;
     }
@@ -213,6 +211,7 @@ static void processSMS(String sender, String message)
             sender,
             "Webasto commands:\n"
             "START - 30 min\n"
+            "START 30 - 30 min\n"
             "START 60 - 60 min\n"
             "START X - X min\n"
             "STOP - stop heater\n"
